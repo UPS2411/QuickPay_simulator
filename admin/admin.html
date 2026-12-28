@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickPay Admin</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f3f5f9; color: #1c2333; font-size: 14px; }
+  [hidden] { display: none !important; }
+  header { display: flex; gap: 8px; align-items: center; padding: 12px 20px; background: #1c2333; color: #fff; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  button { font: inherit; padding: 7px 14px; border: 0; border-radius: 6px; background: #3552d6; color: #fff; cursor: pointer; }
+  button.light { background: #e3e7f1; color: #1c2333; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #c8cede; border-radius: 6px; width: 100%; }
+  label { display: block; margin-bottom: 10px; }
+  .box { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 1px 4px #0001; }
+  #login { max-width: 340px; margin: 60px auto; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .stats b { display: block; font-size: 22px; }
+  nav { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  nav input { max-width: 260px; margin-left: auto; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #e8ebf2; }
+  .SUCCESS { color: #15803d; font-weight: 600; }
+  .FAILED { color: #c02626; font-weight: 600; }
+  .pager { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  #message { min-height: 20px; color: #c02626; margin: 0 0 10px; }
+  dialog { border: 0; border-radius: 10px; padding: 20px; width: min(720px, 94vw); box-shadow: 0 10px 40px #0005; }
+  dialog h2 { margin-top: 0; font-size: 17px; }
+  #edit { margin-bottom: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>QuickPay Admin</h1>
+  <button id="refresh" class="light" hidden>Refresh</button>
+  <button id="logout" class="light" hidden>Log out</button>
+</header>
+
+<main>
+  <p id="message"></p>
+
+  <form id="login" class="box">
+    <label>API URL <input id="api" required value="https://quickpay-api.utkarsh-2428it849.workers.dev"></label>
+    <label>Admin password <input id="password" type="password" required></label>
+    <button>Log in</button>
+  </form>
+
+  <section id="panel" hidden>
+    <div id="stats" class="stats"></div>
+    <div class="box">
+      <nav>
+        <button data-tab="users">Users</button>
+        <button data-tab="cards" class="light">Cards</button>
+        <button data-tab="transactions" class="light">Transactions</button>
+        <input id="search" type="search" placeholder="Search this page">
+      </nav>
+      <div class="scroll"><table id="table"></table></div>
+      <div class="pager">
+        <button id="prev" class="light">Previous</button>
+        <button id="next" class="light">Next</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dialog">
+  <h2 id="title"></h2>
+  <form id="edit">
+    <label>Name <input name="name" required maxlength="50"></label>
+    <label>Password <input name="password" required minlength="4" maxlength="64"></label>
+    <label>PIN <input name="pin" required pattern="\d{4,6}" title="4 to 6 digits"></label>
+    <label>Balance <input name="balance" type="number" required min="0" step="1"></label>
+    <label>Profile image (1-40) <input name="profile_image" type="number" required min="1" max="40"></label>
+    <p id="editError" class="FAILED"></p>
+    <button>Save</button>
+    <button type="button" class="light" id="close">Close</button>
+  </form>
+  <h2>Transactions</h2>
+  <div class="scroll"><table id="userTable"></table></div>
+</dialog>
+
+<script>
+const PAGE = 50;
+const $ = (id) => document.getElementById(id);
+let api = "", token = "", tab = "users", offset = 0, rows = [], editing = null;
+
+const txColumns = [
+  ["ID", "transaction_id"], ["From", "sender_username"], ["To", "receiver_username"],
+  ["Amount", "amount"], ["Method", "payment_method"], ["Status", "status"], ["Time (UTC)", "created_at"],
+];
+const columns = {
+  users: [["ID", "user_id"], ["Username", "username"], ["Name", "name"], ["Password", "password"], ["PIN", "pin"],
+          ["Balance", "balance"], ["Card", "card_number"], ["Image", "profile_image"], ["Joined (UTC)", "created_at"]],
+  cards: [["ID", "card_id"], ["Card number", "card_number"], ["Username", "username"], ["Name", "name"], ["Created (UTC)", "created_at"]],
+  transactions: txColumns,
+};
+
+// The browser may block storage, so failures are ignored
+const store = {
+  get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} },
+  clear: () => { try { sessionStorage.clear(); } catch {} },
+};
+
+async function request(path, method = "GET", body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
+  const res = await fetch(api + path, { method, headers, body: body && JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && token) logout();
+    throw new Error(data.error || "Request failed (" + res.status + ")");
+  }
+  return data;
+}
+
+// textContent only: names are typed by users and must never run as HTML
+function drawTable(table, cols, list, action) {
+  table.replaceChildren();
+  const head = table.insertRow();
+  if (action) head.appendChild(document.createElement("th"));
+  for (const [title] of cols) head.appendChild(document.createElement("th")).textContent = title;
+  for (const item of list) {
+    const tr = table.insertRow();
+    if (action) {
+      const button = document.createElement("button");
+      button.textContent = "Open";
+      button.onclick = () => action(item);
+      tr.insertCell().appendChild(button);
+    }
+    for (const [, key] of cols) {
+      const td = tr.insertCell();
+      td.textContent = item[key] ?? "-";
+      if (key === "status") td.className = item[key];
+    }
+  }
+  if (!list.length) table.insertRow().insertCell().textContent = "Nothing to show";
+}
+
+function render() {
+  const term = $("search").value.trim().toLowerCase();
+  const list = rows.filter((r) => Object.values(r).join(" ").toLowerCase().includes(term));
+  drawTable($("table"), columns[tab], list, tab === "users" ? openUser : null);
+}
+
+async function load() {
+  try {
+    $("message").textContent = "";
+    const current = tab;
+    const [stats, data] = await Promise.all([
+      request("/api/admin/stats"),
+      request(`/api/admin/${current}?limit=${PAGE}&offset=${offset}`),
+    ]);
+    if (current !== tab) return;
+    $("stats").replaceChildren(...Object.entries(stats).map(([key, value]) => {
+      const box = document.createElement("div");
+      box.className = "box";
+      box.textContent = key.replaceAll("_", " ");
+      box.appendChild(document.createElement("b")).textContent = value;
+      return box;
+    }));
+    rows = data[current];
+    render();
+    $("prev").disabled = offset === 0;
+    $("next").disabled = rows.length < PAGE;
+  } catch (e) {
+    $("message").textContent = e.message;
+  }
+}
+
+async function openUser(item) {
+  try {
+    const { user, transactions } = await request("/api/admin/users/" + item.user_id);
+    editing = user;
+    $("title").textContent = "Edit " + user.username;
+    $("editError").textContent = "";
+    for (const input of $("edit").querySelectorAll("input")) input.value = user[input.name];
+    drawTable($("userTable"), txColumns, transactions);
+    $("dialog").showModal();
+  } catch (e) {
+    $("message").textContent = e.message;
+  }
+}
+
+function show(loggedIn) {
+  $("login").hidden = loggedIn;
+  for (const id of ["panel", "refresh", "logout"]) $(id).hidden = !loggedIn;
+}
+
+function logout() {
+  token = "";
+  rows = [];
+  store.clear();
+  $("dialog").close();
+  $("table").replaceChildren();
+  show(false);
+}
+
+$("login").onsubmit = async (event) => {
+  event.preventDefault();
+  api = $("api").value.trim().replace(/\/+$/, "");
+  $("message").textContent = "";
+  try {
+    token = (await request("/api/admin/login", "POST", { password: $("password").value })).token;
+    $("password").value = "";
+    store.set("api", api);
+    store.set("token", token);
+    show(true);
+    load();
+  } catch (e) {
+    $("message").textContent = e.message;
+  }
+};
+
+$("edit").onsubmit = async (event) => {
+  event.preventDefault();
+  const changes = {};
+  for (const input of $("edit").querySelectorAll("input")) {
+    const value = input.type === "number" ? Number(input.value) : input.value;
+    // Send only what changed, so a payment made meanwhile does not get its balance overwritten
+    if (value !== editing[input.name]) changes[input.name] = value;
+  }
+  try {
+    if (Object.keys(changes).length) await request("/api/admin/users/" + editing.user_id, "PATCH", changes);
+    $("dialog").close();
+    load();
+  } catch (e) {
+    $("editError").textContent = e.message;
+  }
+};
+
+for (const button of document.querySelectorAll("[data-tab]")) {
+  button.onclick = () => {
+    tab = button.dataset.tab;
+    offset = 0;
+    $("search").value = "";
+    $("table").replaceChildren();
+    for (const b of document.querySelectorAll("[data-tab]")) b.classList.toggle("light", b !== button);
+    load();
+  };
+}
+$("search").oninput = render;
+$("refresh").onclick = load;
+$("logout").onclick = logout;
+$("close").onclick = () => $("dialog").close();
+$("prev").onclick = () => { offset = Math.max(offset - PAGE, 0); load(); };
+$("next").onclick = () => { offset += PAGE; load(); };
+
+token = store.get("token") || "";
+if (token) {
+  api = store.get("api");
+  show(true);
+  load();
+}
+</script>
+</body>
+</html>
