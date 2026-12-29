@@ -1,77 +1,65 @@
 import 'package:flutter/material.dart';
 
 import '../api.dart';
-import '../main.dart';
+import '../format.dart';
+import '../models.dart';
+import '../widgets/common.dart';
+import '../widgets/keypad.dart';
+import 'result_screen.dart';
 
-enum PayMode { username, qr, card }
-
+/// Amount + PIN screen for username, QR and payment request payments.
 class PayScreen extends StatefulWidget {
-  const PayScreen({super.key});
+  const PayScreen._({
+    required this.username,
+    required this.name,
+    required this.image,
+    this.payload,
+    this.fixedAmount,
+  });
+
+  const PayScreen.username({required String username, required String name, int? image})
+      : this._(username: username, name: name, image: image);
+
+  PayScreen.qr({required User receiver, required String payload, int? amount})
+      : this._(
+          username: receiver.username,
+          name: receiver.name,
+          image: receiver.image,
+          payload: payload,
+          fixedAmount: amount,
+        );
+
+  final String username;
+  final String name;
+  final int? image;
+  final String? payload;
+  final int? fixedAmount;
 
   @override
   State<PayScreen> createState() => _PayScreenState();
 }
 
 class _PayScreenState extends State<PayScreen> {
-  final _target = TextEditingController();
-  final _amount = TextEditingController();
-  final _pin = TextEditingController();
-  PayMode _mode = PayMode.username;
+  static const _max = 1000000;
+  late int _amount = widget.fixedAmount ?? 0;
   bool _busy = false;
 
-  @override
-  void dispose() {
-    for (final c in [_target, _amount, _pin]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
   Future<void> _pay() async {
-    final target = _target.text.trim();
-    final pin = _pin.text;
-    final amount = int.tryParse(_amount.text);
-    // A payment request QR already contains its amount
-    final isRequest = _mode == PayMode.qr && target.startsWith('quickpay://request');
-
-    if (!isRequest && (amount == null || amount < 1)) {
-      showMessage(context, 'Enter a whole amount');
-      return;
-    }
-
-    setState(() => _busy = true);
+    setState(() => _busy = true); // blocks double taps
     try {
-      if (isRequest) {
-        final info = await Api.decodeQr(target);
-        if (!mounted) return;
-        final receiver = info['receiver'] as Map<String, dynamic>;
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (dialog) => AlertDialog(
-            title: Text('Pay ₹${info['amount']} to @${receiver['username']}?'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Pay')),
-            ],
-          ),
-        );
-        if (confirmed != true) return;
-        await Api.payRequest(target, pin);
-      } else {
-        switch (_mode) {
-          case PayMode.username:
-            await Api.payUsername(target, amount!, pin);
-          case PayMode.qr:
-            await Api.payQr(target, amount!, pin);
-          case PayMode.card:
-            await Api.chargeCard(target, amount!, pin);
-        }
-      }
-      if (!mounted) return;
-      showMessage(context, 'Payment successful');
-      Navigator.of(context).pop();
-    } on ApiException catch (e) {
-      if (mounted) showMessage(context, e.message);
+      final pin = await askPin(context);
+      if (pin == null || !mounted) return;
+      final payload = widget.payload;
+      await runPayment(
+        context,
+        amount: _amount,
+        to: widget.name,
+        pay: () {
+          if (payload == null) return Api.payUsername(widget.username, _amount, pin);
+          if (widget.fixedAmount != null) return Api.payRequest(payload, pin);
+          return Api.payQr(payload, _amount, pin);
+        },
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -79,48 +67,47 @@ class _PayScreenState extends State<PayScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final label = switch (_mode) {
-      PayMode.username => 'Receiver username',
-      PayMode.qr => 'QR text (paste it here)',
-      PayMode.card => "Payer's card number",
-    };
-
+    final fixed = widget.fixedAmount != null;
     return Scaffold(
       appBar: AppBar(title: const Text('Pay')),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          SegmentedButton<PayMode>(
-            segments: const [
-              ButtonSegment(value: PayMode.username, label: Text('Username')),
-              ButtonSegment(value: PayMode.qr, label: Text('QR')),
-              ButtonSegment(value: PayMode.card, label: Text('Charge card')),
-            ],
-            selected: {_mode},
-            onSelectionChanged: (selected) => setState(() {
-              _mode = selected.first;
-              _target.clear();
-              _pin.clear();
-            }),
-          ),
-          TextField(controller: _target, decoration: InputDecoration(labelText: label)),
-          TextField(
-            controller: _amount,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Amount',
-              helperText: 'Ignored for payment request QR codes',
+      body: SafeArea(
+        child: Column(children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(children: [
+                Avatar(image: widget.image, name: widget.name, size: 72),
+                const SizedBox(height: 8),
+                Text(widget.name, style: Theme.of(context).textTheme.titleLarge),
+                Text('@${widget.username}'),
+                const SizedBox(height: 16),
+                Text(money(_amount), style: Theme.of(context).textTheme.displayMedium),
+                if (fixed) const Text('Amount set by the receiver'),
+              ]),
             ),
           ),
-          TextField(
-            controller: _pin,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(labelText: _mode == PayMode.card ? "Card owner's PIN" : 'Your PIN'),
+          if (!fixed)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Keypad(
+                onDigit: (d) => setState(() {
+                  final next = _amount * 10 + int.parse(d);
+                  if (next <= _max) _amount = next;
+                }),
+                onDelete: () => setState(() => _amount ~/= 10),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy || _amount < 1 ? null : _pay,
+                child: Text(_busy ? 'Please wait…' : 'Pay ${money(_amount)}'),
+              ),
+            ),
           ),
-          const SizedBox(height: 24),
-          FilledButton(onPressed: _busy ? null : _pay, child: const Text('Confirm')),
-        ],
+        ]),
       ),
     );
   }
