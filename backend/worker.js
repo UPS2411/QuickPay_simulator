@@ -149,8 +149,8 @@ function newCardNumber() {
 
 /* ---------- payments ---------- */
 
-const TX_SELECT = `SELECT t.*, s.username AS sender_username, s.name AS sender_name,
-    r.username AS receiver_username, r.name AS receiver_name
+const TX_SELECT = `SELECT t.*, s.username AS sender_username, s.name AS sender_name, s.profile_image AS sender_image,
+    r.username AS receiver_username, r.name AS receiver_name, r.profile_image AS receiver_image
   FROM transactions t
   JOIN users s ON s.user_id = t.sender_id
   JOIN users r ON r.user_id = t.receiver_id`;
@@ -267,6 +267,29 @@ route("PATCH", "/api/me", "user", async ({ env, user, body }) => {
   await env.DB.prepare("UPDATE users SET name = ?, profile_image = ? WHERE user_id = ?")
     .bind(name, image, user.user_id).run();
   return { body: { user: selfUser(await userById(env, user.user_id)) } };
+});
+
+// Both need the current password, and share the login attempt limit
+async function checkPassword(env, user, value) {
+  const key = `login:${user.username}`;
+  await countAttempt(env, key);
+  if (value !== user.password) fail(403, "incorrect password");
+  await clearAttempts(env, key);
+}
+
+route("POST", "/api/me/password", "user", async ({ env, user, body }) => {
+  const next = str(body.new_password, "new_password", 4, 64);
+  await checkPassword(env, user, body.current_password);
+  await env.DB.prepare("UPDATE users SET password = ? WHERE user_id = ?").bind(next, user.user_id).run();
+  return { body: { ok: true } };
+});
+
+route("POST", "/api/me/pin", "user", async ({ env, user, body }) => {
+  const next = pin(body.new_pin);
+  await checkPassword(env, user, body.password);
+  await env.DB.prepare("UPDATE users SET pin = ? WHERE user_id = ?").bind(next, user.user_id).run();
+  await clearAttempts(env, `pin:${user.user_id}`);
+  return { body: { ok: true } };
 });
 
 route("GET", "/api/users/lookup", "user", async ({ env, url }) => {
