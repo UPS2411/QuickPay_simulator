@@ -96,8 +96,9 @@ jobs:
         working-directory: ${{ env.APP_DIR }}
         run: |
           if [ -f flutter_launcher_icons.yaml ]; then
-            grep -q 'flutter_launcher_icons:' pubspec.yaml || flutter pub add dev:flutter_launcher_icons
-            dart run flutter_launcher_icons
+            # Installed separately, so the app's other packages cannot force an old version
+            dart pub global activate flutter_launcher_icons 0.14.4
+            dart pub global run flutter_launcher_icons
           fi
 
       - name: Build APK
