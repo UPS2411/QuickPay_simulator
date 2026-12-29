@@ -1,0 +1,120 @@
+name: Release APK
+
+# Runs when:
+#  - something in frontend/ or this file is changed and pushed
+#  - you push a tag like v1.0.0 (or publish a release with a new tag)
+#  - you start it by hand from the Actions tab
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/release.yml"
+    tags: ["v*"] # the paths filter does not apply to tags
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to release, e.g. v1.0.0"
+        required: true
+
+permissions:
+  contents: write # needed to create the release
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      APP_DIR: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Choose the version
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT" ]; then
+            TAG="$INPUT"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            # started by a code push: no tag was given, so number it automatically
+            TAG="build-$GITHUB_RUN_NUMBER"
+          fi
+
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          elif [[ "$TAG" == "build-$GITHUB_RUN_NUMBER" ]]; then
+            VERSION="1.0.$GITHUB_RUN_NUMBER"
+          else
+            echo "::error::Tag must look like v1.0.0, got '$TAG'"; exit 1
+          fi
+
+          if [ ! -f "$APP_DIR/pubspec.yaml" ]; then
+            echo "::error::$APP_DIR/pubspec.yaml is not in this repository"; exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Optional: the same signing key every time, so a new APK installs over the old one
+      - name: Restore signing key
+        env:
+          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
+          else
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is not set. Users must uninstall the old app before updating."
+          fi
+
+      - name: Add Android files if they are not committed
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ ! -f android/app/build.gradle.kts ] && [ ! -f android/app/build.gradle ]; then
+            name=$(awk '/^name:/ {print $2}' pubspec.yaml | tr -d '\r')
+            flutter create . --platforms=android --project-name "$name"
+          fi
+
+      - name: Get packages
+        working-directory: ${{ env.APP_DIR }}
+        run: flutter pub get
+
+      - name: Set app icon
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ -f flutter_launcher_icons.yaml ]; then
+            grep -q 'flutter_launcher_icons:' pubspec.yaml || flutter pub add dev:flutter_launcher_icons
+            dart run flutter_launcher_icons
+          fi
+
+      - name: Build APK
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          flutter build apk --release \
+            --build-name="$VERSION" \
+            --build-number="${{ github.run_number }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/quickpay-$TAG.apk"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "quickpay-$TAG.apk" --clobber
+          else
+            gh release create "$TAG" "quickpay-$TAG.apk" \
+              --target "$GITHUB_SHA" --title "QuickPay $TAG" --generate-notes
+          fi
