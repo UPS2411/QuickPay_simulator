@@ -80,13 +80,25 @@ jobs:
             echo "::warning::DEBUG_KEYSTORE_BASE64 is not set. Users must uninstall the old app before updating."
           fi
 
-      - name: Add Android files if they are not committed
+      # Fresh Gradle files that match the Flutter version used here.
+      # Your AndroidManifest.xml and app ID are kept.
+      - name: Regenerate Android files
         working-directory: ${{ env.APP_DIR }}
         run: |
-          if [ ! -f android/app/build.gradle.kts ] && [ ! -f android/app/build.gradle ]; then
-            name=$(awk '/^name:/ {print $2}' pubspec.yaml | tr -d '\r')
-            flutter create . --platforms=android --project-name "$name"
+          name=$(awk '/^name:/ {print $2}' pubspec.yaml | tr -d '\r')
+          manifest=android/app/src/main/AndroidManifest.xml
+          app_id=$(cat android/app/build.gradle.kts android/app/build.gradle 2>/dev/null \
+            | sed -nE 's/^[[:space:]]*applicationId[[:space:]=]+"([^"]+)".*/\1/p' | head -n 1)
+          if [ -f "$manifest" ]; then cp "$manifest" "$RUNNER_TEMP/AndroidManifest.xml"; fi
+
+          rm -rf android
+          flutter create . --platforms=android --project-name "$name"
+
+          if [ -f "$RUNNER_TEMP/AndroidManifest.xml" ]; then cp "$RUNNER_TEMP/AndroidManifest.xml" "$manifest"; fi
+          if [ -n "$app_id" ]; then
+            sed -i -E "s/(applicationId[[:space:]]*=[[:space:]]*)\"[^\"]+\"/\1\"$app_id\"/" android/app/build.gradle.kts
           fi
+          grep applicationId android/app/build.gradle.kts
 
       - name: Get packages
         working-directory: ${{ env.APP_DIR }}
