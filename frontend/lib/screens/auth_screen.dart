@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
-import '../theme.dart';
 import '../widgets/common.dart';
 import 'shell.dart';
 
@@ -77,12 +76,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           const IgnorePointer(child: CircleAvatar(radius: 16, child: Icon(Icons.edit, size: 16))),
                         ],
                       )
-                    : Container(
-                        width: 88,
-                        height: 88,
-                        decoration: BoxDecoration(gradient: brandGradient, borderRadius: BorderRadius.circular(28)),
-                        child: const Icon(Icons.bolt, color: Colors.white, size: 52),
-                      ),
+                    : const AppLogo(),
               ),
               const SizedBox(height: 20),
               Text(

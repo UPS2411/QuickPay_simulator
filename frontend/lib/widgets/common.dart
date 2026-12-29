@@ -19,6 +19,33 @@ void showMessage(BuildContext context, String text) {
 Future<T?> push<T>(BuildContext context, Widget screen) =>
     Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => screen));
 
+/// App logo. Tries icon.jpeg, then icon.png, so either file name works.
+class AppLogo extends StatelessWidget {
+  const AppLogo({super.key, this.size = 88});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * .3),
+      child: Image.asset(
+        logoAsset,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => Image.asset(
+          'assets/icon.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => Icon(Icons.account_balance_wallet, size: size),
+        ),
+      ),
+    );
+  }
+}
+
 /// Profile picture from assets. Falls back to an initial if missing.
 class Avatar extends StatelessWidget {
   const Avatar({super.key, required this.image, this.name = '', this.size = 48});
